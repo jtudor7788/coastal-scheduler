@@ -10,14 +10,18 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Coastal">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="icon" href="icon-192.png">
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="icon" href="icon-192.png" type="image/png">
 <style>
   :root { --teal:#0e7c86; --teal-d:#0a5d65; --bg:#f3f7f8; --card:#fff; --ink:#17282b; --mute:#66797c; --line:#dbe5e7; --ok:#2e9d5b; --warn:#d9822b; --bad:#c0392b; }
   * { box-sizing: border-box; }
   body { margin:0; font:16px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
-  header { background:var(--teal); color:#fff; padding:12px 16px; display:flex; align-items:center; justify-content:space-between; position:sticky; top:0; z-index:5; }
-  header h1 { font-size:18px; margin:0; }
-  header button { margin-left:4px; background:rgba(255,255,255,.18); color:#fff; border:0; padding:6px 12px; border-radius:8px; }
+  header { background:#fff; color:var(--ink); padding:10px 16px; display:flex; align-items:center; justify-content:space-between; gap:10px; position:sticky; top:0; z-index:5; border-bottom:1px solid var(--line); }
+  header .brand { display:flex; align-items:center; gap:10px; min-width:0; }
+  header .logo { height:52px; width:auto; display:block; }
+  header .brand small { display:block; color:var(--mute); font-size:12px; font-weight:600; letter-spacing:.02em; }
+  header button { margin-left:4px; background:#e8f0f1; color:var(--ink); border:0; padding:6px 12px; border-radius:8px; }
+  .login-logo { display:block; width:min(220px,70vw); height:auto; margin:4px auto 12px; }
   main { max-width:900px; margin:0 auto; padding:14px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:14px; }
   .card h2 { margin:0 0 10px; font-size:17px; }
@@ -87,10 +91,29 @@
   .grid7 .hd { background:#e8f0f1; font-weight:700; } .grid7 .nm { text-align:left; font-weight:600; }
   .grid7 .yes { background:#eaf7ee; border-color:#bfe3cb; } .grid7 .need { background:#fbe9e7; color:var(--bad); font-weight:700; }
   .alertcard { border-color:var(--bad) !important; background:#fff7f6; }
+  .qpills { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 12px; }
+  .qpills button { border:1px solid var(--line); background:#fff; border-radius:99px; padding:6px 12px; font-weight:600; font-size:13px; }
+  .qpills button.on { background:var(--teal); color:#fff; border-color:var(--teal); }
+  .quote { background:#f8fbfb; border:1px solid var(--line); border-left:4px solid var(--teal); border-radius:8px; padding:12px; margin:10px 0; }
+  .quote.new { border-left-color:var(--warn); }
+  .quote .t { font-weight:600; }
+  .quote .m { color:var(--mute); font-size:13px; word-break:break-word; }
+  .qgrid { display:grid; grid-template-columns:1fr 1fr; gap:4px 12px; margin:8px 0; font-size:14px; }
+  .qgrid b { color:var(--mute); font-weight:600; font-size:12px; display:block; }
+  .pill.new { background:#fff3e0; color:var(--warn); } .pill.contacted { background:#e3f2fd; color:#1565c0; }
+  .pill.quoted { background:#ede7f6; color:#5e35b1; } .pill.won { background:#e6f4ea; color:var(--ok); }
+  .pill.lost, .pill.spam { background:#eee; color:#666; }
+  @media (max-width:560px){ header .logo { height:44px; } .qgrid { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
-<header><h1>🌊 Coastal Cleaning Scheduler</h1><span><button id="install" hidden>📲 Install</button> <button id="logout" hidden>Sign out</button></span></header>
+<header>
+  <div class="brand">
+    <img class="logo" src="logo.png" alt="Coastal Cleaning PSL">
+    <small>Scheduler</small>
+  </div>
+  <span><button id="install" hidden>📲 Install</button> <button id="logout" hidden>Sign out</button></span>
+</header>
 <main id="app"></main>
 
 <script src="config.js"></script>
@@ -129,13 +152,13 @@ function render() {
 
 // ---------------- login ----------------
 async function loginView() {
-  const cleaners = await fetch(API + '/api/cleaners/public').then(r => r.json());
   $('#app').innerHTML = `
+    <img class="login-logo" src="logo.png" alt="Coastal Cleaning PSL">
     <div class="tabs"><button id="tc" class="on">Cleaner</button><button id="ta">Nicole (Admin)</button></div>
     <div class="card" id="lc">
       <h2>Cleaner sign in</h2>
       <label>Your name</label>
-      <select id="cn">${cleaners.length ? cleaners.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('') : '<option value="">No cleaners added yet</option>'}</select>
+      <input id="cn" autocomplete="username" autocapitalize="words" spellcheck="false">
       <label>PIN</label><input id="pin" type="password" inputmode="numeric" autocomplete="current-password">
       <div class="err" id="lerr"></div>
       <button class="btn" id="go">Sign in</button>
@@ -149,8 +172,9 @@ async function loginView() {
   $('#tc').onclick = () => { $('#lc').hidden = false; $('#la').hidden = true; $('#tc').classList.add('on'); $('#ta').classList.remove('on'); };
   $('#ta').onclick = () => { $('#lc').hidden = true; $('#la').hidden = false; $('#ta').classList.add('on'); $('#tc').classList.remove('on'); };
   const done = s => { session = s; localStorage.setItem('session', JSON.stringify(s)); render(); };
-  $('#go').onclick = async () => { try { done(await api('/api/login/cleaner', { method:'POST', body:{ cleaner_id: +$('#cn').value, pin: $('#pin').value } })); } catch (e) { $('#lerr').textContent = e.message; } };
+  $('#go').onclick = async () => { try { done(await api('/api/login/cleaner', { method:'POST', body:{ name: $('#cn').value.trim(), pin: $('#pin').value } })); } catch (e) { $('#lerr').textContent = e.message; } };
   $('#goa').onclick = async () => { try { done(await api('/api/login/admin', { method:'POST', body:{ password: $('#pw').value } })); } catch (e) { $('#aerr').textContent = e.message; } };
+  $('#cn').addEventListener('keydown', e => { if (e.key === 'Enter') $('#pin').focus(); });
   $('#pin').addEventListener('keydown', e => { if (e.key === 'Enter') $('#go').click(); });
   $('#pw').addEventListener('keydown', e => { if (e.key === 'Enter') $('#goa').click(); });
 }
@@ -224,14 +248,15 @@ async function cleanerView() {
 }
 
 // ---------------- admin ----------------
-let adminTab = 'board', weekStart = mondayOf(new Date()), histQ = '';
-const refresh = () => ({ board: boardView, team: teamView, history: historyView, props: propsView, supplies: suppliesView, cleaners: cleanersView })[adminTab]();
+let adminTab = 'board', weekStart = mondayOf(new Date()), histQ = '', quoteFilter = 'new';
+const refresh = () => ({ board: boardView, team: teamView, history: historyView, props: propsView, supplies: suppliesView, quotes: quotesView, cleaners: cleanersView })[adminTab]();
 
 function adminView() {
   $('#app').innerHTML = `
-    <div class="tabs"><button data-t="board">Schedule</button><button data-t="team">Team</button><button data-t="history">History</button><button data-t="props">Properties</button><button data-t="supplies" id="suptab">Supplies</button><button data-t="cleaners">Cleaners</button></div>
+    <div class="tabs"><button data-t="board">Schedule</button><button data-t="team">Team</button><button data-t="history">History</button><button data-t="props">Properties</button><button data-t="supplies" id="suptab">Supplies</button><button data-t="quotes" id="quotetab">Website Quotes</button><button data-t="cleaners">Cleaners</button></div>
     <div id="body"></div>`;
   api('/api/admin/supplies').then(l => { const n = l.filter(x => x.status === 'open').length; if (n && $('#suptab')) $('#suptab').innerHTML = `Supplies<span class="badge">${n}</span>`; }).catch(() => {});
+  api('/api/admin/website-quotes?status=new').then(l => { if (l.length && $('#quotetab')) $('#quotetab').innerHTML = `Website Quotes<span class="badge">${l.length}</span>`; }).catch(() => {});
   document.querySelectorAll('.tabs button').forEach(b => { b.classList.toggle('on', b.dataset.t === adminTab); b.onclick = () => { adminTab = b.dataset.t; adminView(); }; });
   refresh();
 }
@@ -373,7 +398,7 @@ async function cleanersView() {
       <div class="row"><div><label>Name</label><input id="n_name"></div><div><label>Phone</label><input id="n_phone" type="tel"></div><div><label>PIN (4-8 digits)</label><input id="n_pin" inputmode="numeric"></div></div>
       <div class="err" id="n_err"></div><button class="btn" id="n_add">Add</button></div>
     <div class="card"><h2>Cleaners</h2>${list.map(c => `<div class="cand"><div><b>${esc(c.name)}</b> ${c.active ? '' : '<span class="pill done">inactive</span>'}
-      <div class="w">${esc(c.phone || 'no phone')} · PIN ${esc(c.pin)}</div></div>
+      <div class="w">${esc(c.phone || 'no phone')} · PIN is set</div></div>
       <div class="actions"><button class="btn sm sec" data-pin="${c.id}">New PIN</button><button class="btn sm ${c.active ? 'danger' : 'sec'}" data-act="${c.id}" data-v="${c.active ? 0 : 1}">${c.active ? 'Deactivate' : 'Reactivate'}</button></div></div>`).join('') || '<div class="empty">No cleaners yet. Add one above.</div>'}</div>`;
   $('#n_add').onclick = async () => { try { await api('/api/admin/cleaners', { method:'POST', body:{ name:$('#n_name').value, phone:$('#n_phone').value, pin:$('#n_pin').value } }); cleanersView(); } catch (e) { $('#n_err').textContent = e.message; } };
   document.querySelectorAll('[data-pin]').forEach(b => b.onclick = async () => { const pin = prompt('New PIN (4-8 digits)'); if (!pin) return;
@@ -650,6 +675,55 @@ async function suppliesView() {
     <div class="w">${esc(x.cleaner_name || '')}${x.client ? ' · ' + esc(x.client) : ''}${x.date ? ' · ' + pretty(x.date) : ''} · ${fmtTime(x.created_at)}</div></div>
     <div class="actions">${x.status === 'open' ? `<button class="btn sm sec" data-s="${x.id}" data-v="ordered">Ordered</button>` : ''}${x.status !== 'done' ? `<button class="btn sm" data-s="${x.id}" data-v="done">Done</button>` : ''}</div></div>`).join('') || '<div class="empty">No supply requests. 🎉</div>'}</div>`;
   document.querySelectorAll('[data-s]').forEach(b => b.onclick = async () => { await api('/api/admin/supplies/' + b.dataset.s, { method:'PATCH', body:{ status: b.dataset.v } }); adminView(); });
+}
+
+const QUOTE_STATUSES = ['new','contacted','quoted','won','lost','spam'];
+const telHref = p => 'tel:' + String(p || '').replace(/[^\d+]/g, '');
+const mailHref = e => 'mailto:' + encodeURIComponent(String(e || '').trim());
+
+async function quotesView() {
+  const qs = quoteFilter ? '?status=' + encodeURIComponent(quoteFilter) : '';
+  let list = [];
+  try { list = await api('/api/admin/website-quotes' + qs); }
+  catch (e) { $('#body').innerHTML = `<div class="card"><h2>Website quotes</h2><div class="err">${esc(e.message)}</div></div>`; return; }
+  const pills = [['', 'All'], ...QUOTE_STATUSES.map(s => [s, s[0].toUpperCase() + s.slice(1)])];
+  $('#body').innerHTML = `<div class="card"><h2>Website quotes</h2>
+    <div class="hint" style="margin-bottom:8px">Leads from the quote form on coastalcleaningpsl.com. Newest first.</div>
+    <div class="qpills">${pills.map(([v, label]) => `<button data-qf="${v}" class="${quoteFilter === v ? 'on' : ''}">${label}</button>`).join('')}</div>
+    ${list.map(q => `<div class="quote ${esc(q.status)}">
+      <div class="t">${esc(q.name)}${q.company ? ' · ' + esc(q.company) : ''} <span class="pill ${esc(q.status)}">${esc(q.status)}</span></div>
+      <div class="m">${fmtTime(q.created_at)}${q.handled_at ? ' · handled ' + fmtTime(q.handled_at) : ''}</div>
+      <div class="qgrid">
+        <div><b>Phone</b><a href="${esc(telHref(q.phone))}">${esc(q.phone)}</a></div>
+        <div><b>Email</b><a href="${esc(mailHref(q.email))}">${esc(q.email)}</a></div>
+        <div><b>City</b>${esc(q.city)}</div>
+        <div><b>Service</b>${esc(q.property_type)}</div>
+        <div><b>Sq ft</b>${esc(q.sqft || '—')}</div>
+        <div><b>Frequency</b>${esc(q.frequency || '—')}</div>
+        <div><b>Timing</b>${esc(q.timing || '—')}</div>
+        <div><b>Source</b>${esc(q.source || 'website')}</div>
+      </div>
+      ${q.notes ? `<div class="m">📝 ${esc(q.notes)}</div>` : ''}
+      <label>Status</label>
+      <select data-qs="${q.id}">${QUOTE_STATUSES.map(s => `<option value="${s}" ${s === q.status ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <label>Admin note</label>
+      <textarea data-qn="${q.id}" rows="2" placeholder="Call notes, quote amount, follow-up…">${esc(q.admin_note || '')}</textarea>
+      <div class="err" data-qe="${q.id}"></div>
+      <div class="actions"><button class="btn sm" data-qsave="${q.id}">Save</button></div>
+    </div>`).join('') || '<div class="empty">No website quotes in this filter.</div>'}
+  </div>`;
+  document.querySelectorAll('[data-qf]').forEach(b => b.onclick = () => { quoteFilter = b.dataset.qf; quotesView(); });
+  document.querySelectorAll('[data-qsave]').forEach(b => b.onclick = async () => {
+    const id = b.dataset.qsave;
+    const err = document.querySelector(`[data-qe="${id}"]`);
+    try {
+      await api('/api/admin/website-quotes/' + id, { method:'PATCH', body:{
+        status: document.querySelector(`[data-qs="${id}"]`).value,
+        admin_note: document.querySelector(`[data-qn="${id}"]`).value
+      }});
+      adminView();
+    } catch (e) { err.textContent = e.message; }
+  });
 }
 
 // ---------------- install as app ----------------

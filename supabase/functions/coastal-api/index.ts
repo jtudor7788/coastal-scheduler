@@ -1,6 +1,8 @@
 // Coastal Cleaning scheduler API (Supabase Edge Function, Deno).
 // Auth is handled here (admin password / cleaner PIN -> signed token), so deploy with verify_jwt = false.
 // Required secrets: COASTAL_ADMIN_PASSWORD, COASTAL_SESSION_SECRET. SUPABASE_DB_URL is provided automatically.
+// Optional: COASTAL_ALLOWED_ORIGIN (comma-separated). Defaults to https://jtudor7788.github.io.
+import { AsyncLocalStorage } from "node:async_hooks";
 import postgres from "npm:postgres@3.4.5";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -16,13 +18,27 @@ const MEDIA_TYPES: Record<string, string> = {
 };
 const MEDIA_PATH_RE = /^\d+\/[0-9a-f-]{36}\.[a-z0-9]{3,4}$/;
 
-const CORS = {
-  "Access-Control-Allow-Origin": Deno.env.get("COASTAL_ALLOWED_ORIGIN") ?? "*",
-  "Access-Control-Allow-Headers": "authorization, content-type",
-  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-};
+const DEFAULT_ORIGIN = "https://jtudor7788.github.io";
+const corsAls = new AsyncLocalStorage<Record<string, string>>();
+const LOCAL_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+
+function corsFor(req: Request): Record<string, string> {
+  const origin = req.headers.get("Origin") ?? "";
+  const allowed = (Deno.env.get("COASTAL_ALLOWED_ORIGIN") ?? DEFAULT_ORIGIN)
+    .split(",").map((s) => s.trim()).filter(Boolean);
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Headers": "authorization, content-type",
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+    "Vary": "Origin",
+  };
+  if (origin && (allowed.includes(origin) || LOCAL_ORIGIN_RE.test(origin))) {
+    headers["Access-Control-Allow-Origin"] = origin;
+  }
+  return headers;
+}
+const corsHeaders = () => corsAls.getStore() ?? {};
 const json = (data: unknown, status = 200) =>
-  new Response(JSON.stringify(data), { status, headers: { ...CORS, "Content-Type": "application/json" } });
+  new Response(JSON.stringify(data), { status, headers: { ...corsHeaders(), "Content-Type": "application/json" } });
 const bad = (msg: string, status = 400, extra: Record<string, unknown> = {}) => json({ error: msg, ...extra }, status);
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -57,6 +73,36 @@ function safeEq(a: string, b: string) {
   let d = 0; for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
   return d === 0;
 }
+
+// ---- cleaner PIN hashing (PBKDF2-SHA256, per-cleaner random salt) ----
+const PIN_ITER = 100_000;
+async function hashPin(pin: string) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey("raw", enc.encode(pin), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: PIN_ITER }, key, 256);
+  return `pbkdf2$${PIN_ITER}$${b64u(salt)}$${b64u(bits)}`;
+}
+async function verifyPinHash(pin: string, stored: string) {
+  const [algo, iterStr, saltB64, hashB64] = String(stored).split("$");
+  const iterations = Number(iterStr);
+  if (algo !== "pbkdf2" || !saltB64 || !hashB64 || !(iterations > 0)) return false;
+  try {
+    const salt = Uint8Array.from(atob(saltB64.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    const key = await crypto.subtle.importKey("raw", enc.encode(pin), "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256);
+    return safeEq(b64u(bits), hashB64);
+  } catch { return false; }
+}
+async function pinMatches(row: { pin?: string | null; pin_hash?: string | null }, pin: string) {
+  if (row.pin_hash) return await verifyPinHash(pin, row.pin_hash);
+  if (row.pin) return safeEq(pin, row.pin);
+  return false;
+}
+async function storePinHash(id: number, pin: string) {
+  await sql`UPDATE coastal.cleaners SET pin_hash = ${await hashPin(pin)}, pin = NULL WHERE id = ${id}`;
+}
+const QUOTE_STATUSES = ["new", "contacted", "quoted", "won", "lost", "spam"];
+const QUOTE_COLS = sql`id, created_at, property_type, sqft, frequency, timing, name, company, phone, email, city, notes, source, status, handled_at, admin_note`;
 
 // ---- login throttle (per instance, best effort) ----
 const fails = new Map<string, { n: number; t: number }>();
@@ -153,8 +199,8 @@ function validateClean(b: any) {
   return null;
 }
 
-Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+Deno.serve(async (req) => corsAls.run(corsFor(req), async () => {
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders() });
   if (!ADMIN_PASSWORD || !SECRET) return bad("Server not configured (missing secrets)", 503);
 
   const url = new URL(req.url);
@@ -166,8 +212,7 @@ Deno.serve(async (req) => {
   try {
     // ---- public ----
     if (path === "/api/health") return json({ ok: true });
-    if (path === "/api/cleaners/public" && method === "GET")
-      return json(await sql`SELECT id, name FROM coastal.cleaners WHERE active ORDER BY name`);
+    if (path === "/api/cleaners/public") return bad("Not found", 404);
 
     if (path === "/api/public/report" && method === "GET") {
       const c = await clientClean(url.searchParams.get("t") ?? "");
@@ -238,9 +283,22 @@ Deno.serve(async (req) => {
     if (path === "/api/login/cleaner" && method === "POST") {
       const k = "cleaner:" + ip;
       if (throttled(k)) return bad("Too many attempts, try again later", 429);
-      const [c] = await sql`SELECT * FROM coastal.cleaners WHERE id = ${Number(body.cleaner_id) || 0} AND active`;
-      if (!c || !safeEq(body.pin || "", c.pin)) { noteFail(k); return bad("Wrong name or PIN", 401); }
-      return json({ token: await sign({ role: "cleaner", id: Number(c.id), exp: Date.now() + 30 * 864e5 }), role: "cleaner", name: c.name, id: Number(c.id) });
+      const pin = String(body.pin || "");
+      const name = clipText(body.name, 120);
+      // Name + PIN is the public login path. cleaner_id is kept so older clients still work.
+      const rows = name
+        ? await sql`SELECT id, name, pin, pin_hash FROM coastal.cleaners WHERE active AND lower(btrim(name)) = lower(${name})`
+        : await sql`SELECT id, name, pin, pin_hash FROM coastal.cleaners WHERE id = ${Number(body.cleaner_id) || 0} AND active`;
+      let matched: { id: number; name: string; pin: string | null; pin_hash: string | null } | null = null;
+      for (const c of rows) {
+        if (await pinMatches(c, pin)) {
+          matched = { id: Number(c.id), name: String(c.name), pin: c.pin ?? null, pin_hash: c.pin_hash ?? null };
+          break;
+        }
+      }
+      if (!matched) { noteFail(k); return bad("Wrong name or PIN", 401); }
+      if (!matched.pin_hash) await storePinHash(Number(matched.id), pin);
+      return json({ token: await sign({ role: "cleaner", id: Number(matched.id), exp: Date.now() + 30 * 864e5 }), role: "cleaner", name: matched.name, id: Number(matched.id) });
     }
 
     // ---- auth ----
@@ -516,20 +574,50 @@ Deno.serve(async (req) => {
       }
 
       if (path === "/api/admin/cleaners" && method === "GET")
-        return json(await sql`SELECT id, name, phone, pin, active FROM coastal.cleaners ORDER BY active DESC, name`);
+        return json(await sql`SELECT id, name, phone, active FROM coastal.cleaners ORDER BY active DESC, name`);
       if (path === "/api/admin/cleaners" && method === "POST") {
         if (!body.name || !/^\d{4,8}$/.test(body.pin || "")) return bad("Name and a 4-8 digit PIN required");
-        const [r] = await sql`INSERT INTO coastal.cleaners (name, phone, pin) VALUES (${String(body.name).trim()}, ${body.phone ?? ""}, ${body.pin}) RETURNING id`;
+        const [r] = await sql`INSERT INTO coastal.cleaners (name, phone, pin, pin_hash)
+          VALUES (${String(body.name).trim()}, ${body.phone ?? ""}, ${null}, ${await hashPin(String(body.pin))}) RETURNING id`;
         return json({ id: Number(r.id) });
       }
       m = path.match(/^\/api\/admin\/cleaners\/(\d+)$/);
       if (m && method === "PATCH") {
         const [c] = await sql`SELECT * FROM coastal.cleaners WHERE id = ${m[1]}`;
         if (!c) return bad("Not found", 404);
-        const n = { ...c, ...body };
-        if (!/^\d{4,8}$/.test(n.pin)) return bad("PIN must be 4-8 digits");
-        await sql`UPDATE coastal.cleaners SET name = ${n.name}, phone = ${n.phone ?? ""}, pin = ${n.pin}, active = ${!!n.active} WHERE id = ${m[1]}`;
+        const name = body.name != null ? String(body.name).trim() : c.name;
+        const phone = body.phone != null ? String(body.phone) : (c.phone ?? "");
+        const active = body.active != null ? !!body.active : !!c.active;
+        if (!name) return bad("Name required");
+        if (body.pin != null && body.pin !== "") {
+          if (!/^\d{4,8}$/.test(String(body.pin))) return bad("PIN must be 4-8 digits");
+          await sql`UPDATE coastal.cleaners SET name = ${name}, phone = ${phone}, pin = NULL, pin_hash = ${await hashPin(String(body.pin))}, active = ${active} WHERE id = ${m[1]}`;
+        } else {
+          await sql`UPDATE coastal.cleaners SET name = ${name}, phone = ${phone}, active = ${active} WHERE id = ${m[1]}`;
+        }
         return json({ ok: true });
+      }
+
+      // ---- website quote leads from coastalcleaningpsl.com ----
+      if (path === "/api/admin/website-quotes" && method === "GET") {
+        const status = clipText(url.searchParams.get("status") ?? "", 20);
+        if (status && !QUOTE_STATUSES.includes(status)) return bad("Bad status");
+        const rows = status
+          ? await sql`SELECT ${QUOTE_COLS} FROM coastal.website_quotes WHERE status = ${status} ORDER BY created_at DESC LIMIT 200`
+          : await sql`SELECT ${QUOTE_COLS} FROM coastal.website_quotes ORDER BY created_at DESC LIMIT 200`;
+        return json(rows);
+      }
+      m = path.match(/^\/api\/admin\/website-quotes\/(\d+)$/);
+      if (m && method === "PATCH") {
+        const [q] = await sql`SELECT id, status, handled_at, admin_note FROM coastal.website_quotes WHERE id = ${m[1]}`;
+        if (!q) return bad("Not found", 404);
+        const status = body.status != null ? String(body.status) : q.status;
+        if (!QUOTE_STATUSES.includes(status)) return bad("Bad status");
+        const note = body.admin_note != null ? clipText(body.admin_note, 2000) : (q.admin_note ?? null);
+        const handledAt = (q.status === "new" && status !== "new" && !q.handled_at) ? new Date() : q.handled_at;
+        const [updated] = await sql`UPDATE coastal.website_quotes SET status = ${status}, admin_note = ${note}, handled_at = ${handledAt}
+          WHERE id = ${m[1]} RETURNING ${QUOTE_COLS}`;
+        return json(updated);
       }
 
       if (path === "/api/admin/cleans" && method === "POST") {
@@ -647,4 +735,4 @@ Deno.serve(async (req) => {
     console.error(e);
     return bad("Server error", 500);
   }
-});
+}));
